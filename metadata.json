@@ -1,0 +1,5 @@
+{
+  "name": "DPSSGR",
+  "description": "A social media app with real-time chat, posts, stories with music, and followers system.",
+  "requestFramePermissions": ["camera", "microphone"]
+}

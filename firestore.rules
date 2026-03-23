@@ -1,0 +1,173 @@
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users
+// Document ID: {userId}
+// Fields:
+//   - uid: string (required)
+//   - displayName: string (required)
+//   - email: string (required)
+//   - photoURL: string (optional)
+//   - bio: string (optional)
+//   - followersCount: number (required)
+//   - followingCount: number (required)
+//   - closeFriends: list (optional)
+//   - createdAt: timestamp (required)
+//
+// Collection: posts
+// Document ID: {postId}
+// Fields:
+//   - authorId: string (required)
+//   - authorName: string (required)
+//   - authorPhoto: string (optional)
+//   - imageUrl: string (required)
+//   - caption: string (optional)
+//   - likesCount: number (required)
+//   - commentsCount: number (required)
+//   - createdAt: timestamp (required)
+//
+// Collection: stories
+// Document ID: {storyId}
+// Fields:
+//   - authorId: string (required)
+//   - authorName: string (required)
+//   - authorPhoto: string (optional)
+//   - imageUrl: string (required)
+//   - musicUrl: string (optional)
+//   - musicTitle: string (optional)
+//   - youtubeId: string (optional)
+//   - isCloseFriendOnly: bool (optional)
+//   - expiresAt: timestamp (required)
+//   - createdAt: timestamp (required)
+//
+// Collection: messages
+// Document ID: {messageId}
+// Fields:
+//   - senderId: string (required)
+//   - receiverId: string (required)
+//   - text: string (required)
+//   - createdAt: timestamp (required)
+//
+// Collection: follows
+// Document ID: {followerId}_{followingId}
+// Fields:
+//   - followerId: string (required)
+//   - followingId: string (required)
+//   - createdAt: timestamp (required)
+//
+// ===============================================================
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+          (request.auth.token.email == "gdam385@gmail.com" && request.auth.token.email_verified == true)); // Default admin
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string && (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'followersCount', 'followingCount', 'createdAt']) &&
+             data.uid == request.auth.uid &&
+             data.displayName is string && data.displayName.size() > 0 && data.displayName.size() < 50 &&
+             isValidEmail(data.email) &&
+             data.followersCount is number &&
+             data.followingCount is number &&
+             (!('closeFriends' in data) || data.closeFriends is list);
+    }
+
+    function isValidPost(data) {
+      return data.keys().hasAll(['authorId', 'authorName', 'imageUrl', 'likesCount', 'commentsCount', 'createdAt']) &&
+             data.authorId == request.auth.uid &&
+             data.authorName is string &&
+             isValidUrl(data.imageUrl) &&
+             data.likesCount is number &&
+             data.commentsCount is number;
+    }
+
+    function isValidStory(data) {
+      return data.keys().hasAll(['authorId', 'authorName', 'imageUrl', 'expiresAt', 'createdAt']) &&
+             data.authorId == request.auth.uid &&
+             isValidUrl(data.imageUrl) &&
+             (!('isCloseFriendOnly' in data) || data.isCloseFriendOnly is bool);
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['senderId', 'receiverId', 'text', 'createdAt']) &&
+             data.senderId == request.auth.uid &&
+             data.text is string && data.text.size() > 0 && data.text.size() < 1000;
+    }
+
+    function isValidFollow(data) {
+      return data.keys().hasAll(['followerId', 'followingId', 'createdAt']) &&
+             data.followerId == request.auth.uid;
+    }
+
+    // ===============================================================
+    // Match Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) && isValidUser(request.resource.data);
+    }
+
+    match /posts/{postId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidPost(request.resource.data);
+      allow update: if isAuthenticated() && (
+        (request.auth.uid == resource.data.authorId && isValidPost(request.resource.data)) ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'commentsCount']))
+      );
+      allow delete: if isAuthenticated() && (request.auth.uid == resource.data.authorId || isAdmin());
+    }
+
+    match /stories/{storyId} {
+      allow read: if isAuthenticated() && (
+        !resource.data.isCloseFriendOnly || 
+        request.auth.uid == resource.data.authorId ||
+        request.auth.uid in get(/databases/$(database)/documents/users/$(resource.data.authorId)).data.closeFriends
+      );
+      allow create: if isAuthenticated() && isValidStory(request.resource.data);
+      allow delete: if isAuthenticated() && (request.auth.uid == resource.data.authorId || isAdmin());
+    }
+
+    match /messages/{messageId} {
+      allow read: if isAuthenticated() && (request.auth.uid == resource.data.senderId || request.auth.uid == resource.data.receiverId || isAdmin());
+      allow create: if isAuthenticated() && isValidMessage(request.resource.data);
+    }
+
+    match /follows/{followId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidFollow(request.resource.data);
+      allow delete: if isAuthenticated() && (request.auth.uid == resource.data.followerId || isAdmin());
+    }
+  }
+}
